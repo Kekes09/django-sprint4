@@ -1,8 +1,7 @@
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
 from django.contrib.auth.mixins import LoginRequiredMixin
-from django.db.models import Count
-from django.http import Http404
+from django.db.models import Count, Q
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse, reverse_lazy
 from django.utils import timezone
@@ -16,12 +15,16 @@ from .models import Category, Comment, Post
 User = get_user_model()
 
 
-def filter_published(posts):
-    return posts.filter(
+def published_condition():
+    return Q(
         is_published=True,
         pub_date__lte=timezone.now(),
         category__is_published=True,
     )
+
+
+def filter_published(posts):
+    return posts.filter(published_condition())
 
 
 def with_comment_count(posts):
@@ -37,15 +40,11 @@ def published_posts():
     ).order_by('-pub_date')
 
 
-def post_is_available(post, user):
-    if user.is_authenticated and post.author_id == user.id:
-        return True
-    return bool(
-        post.is_published
-        and post.category_id
-        and post.category.is_published
-        and post.pub_date <= timezone.now()
-    )
+def posts_available_to(user):
+    posts = Post.objects.select_related('author', 'category', 'location')
+    if user.is_authenticated:
+        return posts.filter(published_condition() | Q(author=user))
+    return filter_published(posts)
 
 
 class HomeView(ListView):
@@ -109,13 +108,10 @@ class PostDetailView(DetailView):
     context_object_name = 'post'
 
     def get_object(self, queryset=None):
-        post = get_object_or_404(
-            Post.objects.select_related('author', 'category', 'location'),
+        return get_object_or_404(
+            posts_available_to(self.request.user),
             pk=self.kwargs['post_id']
         )
-        if not post_is_available(post, self.request.user):
-            raise Http404
-        return post
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -215,11 +211,9 @@ def render_post_detail(request, post, form):
 @login_required
 def add_comment(request, post_id):
     post = get_object_or_404(
-        Post.objects.select_related('author', 'category'),
+        posts_available_to(request.user),
         pk=post_id
     )
-    if not post_is_available(post, request.user):
-        raise Http404
     if request.method == 'POST':
         form = CommentForm(request.POST)
         if form.is_valid():
