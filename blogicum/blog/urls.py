@@ -25,7 +25,7 @@ urlpatterns = [
         name='category_posts'
     ),
     path(
-        'profile/edit/',
+        'profile/<str:username>/edit/',
         edit_profile,
         name='edit_profile'
     ),

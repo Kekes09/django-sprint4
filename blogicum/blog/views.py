@@ -16,17 +16,25 @@ from .models import Category, Comment, Post
 User = get_user_model()
 
 
-def published_posts():
-    return (
-        Post.objects.filter(
-            is_published=True,
-            pub_date__lte=timezone.now(),
-            category__is_published=True,
-        )
-        .select_related('author', 'category', 'location')
-        .annotate(comment_count=Count('comments'))
-        .order_by('-pub_date')
+def filter_published(posts):
+    return posts.filter(
+        is_published=True,
+        pub_date__lte=timezone.now(),
+        category__is_published=True,
     )
+
+
+def with_comment_count(posts):
+    return (
+        posts.select_related('author', 'category', 'location')
+        .annotate(comment_count=Count('comments'))
+    )
+
+
+def published_posts():
+    return with_comment_count(
+        filter_published(Post.objects)
+    ).order_by('-pub_date')
 
 
 def post_is_available(post, user):
@@ -81,12 +89,14 @@ class ProfileView(ListView):
         return super().dispatch(request, *args, **kwargs)
 
     def get_queryset(self):
-        return (
-            Post.objects.filter(author=self.profile)
-            .select_related('author', 'category', 'location')
-            .annotate(comment_count=Count('comments'))
-            .order_by('-pub_date')
+        posts = Post.objects.filter(author=self.profile)
+        is_owner = (
+            self.request.user.is_authenticated
+            and self.request.user == self.profile
         )
+        if not is_owner:
+            posts = filter_published(posts)
+        return with_comment_count(posts).order_by('-pub_date')
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -163,13 +173,16 @@ class RegisterView(CreateView):
 
 
 @login_required
-def edit_profile(request):
-    form = ProfileForm(request.POST or None, instance=request.user)
+def edit_profile(request, username):
+    profile = get_object_or_404(User, username=username)
+    if request.user != profile:
+        return redirect('blog:profile', username=profile.username)
+    form = ProfileForm(request.POST or None, instance=profile)
     if request.method == 'POST' and form.is_valid():
         form.save()
         return redirect(
             'blog:profile',
-            username=request.user.username
+            username=profile.username
         )
     return render(request, 'blog/user.html', {'form': form})
 
